@@ -1,0 +1,180 @@
+name: Build Kali NetHunter Kernel (evergo + RTL AU & BU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: 'Kernel source git URL (MT6833 / evergo 4.14)'
+        required: true
+        default: 'https://github.com/Xiaomi-MT6833/kernel_xiaomi_evergo.git'
+      kernel_branch:
+        description: 'Kernel branch (leave empty for repo default)'
+        required: false
+        default: ''
+      au_driver_repo:
+        description: 'RTL8812AU / 88XXAU driver git URL'
+        required: true
+        default: 'https://github.com/aircrack-ng/rtl8812au.git'
+      au_driver_branch:
+        description: 'RTL8812AU branch'
+        required: true
+        default: 'v5.6.4.2'
+      bu_driver_repo:
+        description: 'RTL88x2BU / RTL8822BU driver git URL'
+        required: true
+        default: 'https://github.com/morrownr/88x2bu-20210702.git'
+      bu_driver_branch:
+        description: 'RTL88x2BU branch'
+        required: true
+        default: 'main'
+      apply_wifi_injection_patch:
+        description: 'Apply Kali NetHunter 4.14 mac80211 Wi-Fi injection patch'
+        type: boolean
+        required: true
+        default: true
+      disable_cfi_completely:
+        description: 'Disable Clang CFI completely instead of using CFI_PERMISSIVE=y'
+        type: boolean
+        required: true
+        default: false
+      microtrust_tee_version:
+        description: 'MICROTRUST_TEE_VERSION ("auto", "300", or "400")'
+        required: true
+        default: 'auto'
+      mtk_gpu_version:
+        description: 'MTK_GPU_VERSION ("auto", "empty" for "", or custom e.g. "mali valhall r32p1")'
+        required: true
+        default: 'auto'
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - 'README.md'
+
+jobs:
+  build:
+    name: Build NetHunter Kernel + 88XXau.ko + 88x2bu.ko
+    runs-on: ubuntu-22.04
+
+    env:
+      KERNEL_REPO: ${{ github.event.inputs.kernel_repo || 'https://github.com/Xiaomi-MT6833/kernel_xiaomi_evergo.git' }}
+      KERNEL_BRANCH: ${{ github.event.inputs.kernel_branch || '' }}
+      AU_DRIVER_REPO: ${{ github.event.inputs.au_driver_repo || 'https://github.com/aircrack-ng/rtl8812au.git' }}
+      AU_DRIVER_BRANCH: ${{ github.event.inputs.au_driver_branch || 'v5.6.4.2' }}
+      BU_DRIVER_REPO: ${{ github.event.inputs.bu_driver_repo || 'https://github.com/morrownr/88x2bu-20210702.git' }}
+      BU_DRIVER_BRANCH: ${{ github.event.inputs.bu_driver_branch || 'main' }}
+      APPLY_INJECTION_PATCH: ${{ github.event.inputs.apply_wifi_injection_patch || 'true' }}
+      DISABLE_CFI: ${{ github.event.inputs.disable_cfi_completely || 'false' }}
+      NH_MICROTRUST_TEE_VERSION: ${{ github.event.inputs.microtrust_tee_version || 'auto' }}
+      NH_MTK_GPU_VERSION: ${{ github.event.inputs.mtk_gpu_version || 'auto' }}
+
+    steps:
+      - name: Checkout Builder Repo
+        uses: actions/checkout@v4
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates ccache cpio curl \
+            device-tree-compiler flex git kmod libelf-dev libssl-dev \
+            lld python3 python-is-python3 rsync unzip wget xz-utils zip zstd
+          chmod +x scripts/*.sh
+
+      - name: Download Toolchains (AOSP Clang 11 r383902 + GCC 4.9 binutils)
+        run: |
+          mkdir -p "${{ github.workspace }}/toolchains/clang-r383902"
+          echo "Downloading AOSP Clang r383902 (11.0.1)..."
+          if ! curl -fSL --retry 3 "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-11.0.0_r28/clang-r383902.tar.gz" \
+            -o /tmp/clang-r383902.tar.gz; then
+            echo "Primary AOSP tag failed, trying android-11.0.0_r48..."
+            curl -fSL --retry 3 "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-11.0.0_r48/clang-r383902.tar.gz" \
+              -o /tmp/clang-r383902.tar.gz
+          fi
+          tar -xzf /tmp/clang-r383902.tar.gz -C "${{ github.workspace }}/toolchains/clang-r383902"
+          rm -f /tmp/clang-r383902.tar.gz
+
+          git clone --depth=1 \
+            https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git \
+            "${{ github.workspace }}/toolchains/gcc64"
+          git clone --depth=1 \
+            https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git \
+            "${{ github.workspace }}/toolchains/gcc32"
+
+          "${{ github.workspace }}/toolchains/clang-r383902/bin/clang" --version
+
+      - name: Clone Kernel Source
+        run: |
+          if [ -n "${KERNEL_BRANCH}" ]; then
+            git clone --depth=1 -b "${KERNEL_BRANCH}" "${KERNEL_REPO}" "${{ github.workspace }}/kernel_src"
+          else
+            git clone --depth=1 "${KERNEL_REPO}" "${{ github.workspace }}/kernel_src"
+          fi
+          head -n 10 "${{ github.workspace }}/kernel_src/Makefile"
+          echo "Available configs in kernel_src/arch/arm64/configs:"
+          ls -la "${{ github.workspace }}/kernel_src/arch/arm64/configs/" | head -n 40
+
+      - name: Apply Kali NetHunter 4.14 Wi-Fi Injection Patch
+        if: env.APPLY_INJECTION_PATCH == 'true'
+        run: |
+          cd "${{ github.workspace }}/kernel_src"
+          curl -fSL --retry 3 \
+            "https://gitlab.com/kalilinux/nethunter/build-scripts/kali-nethunter-kernel-builder/-/raw/main/patches/4.14/add-wifi-injection-4.14.patch" \
+            -o /tmp/add-wifi-injection-4.14.patch
+          if git apply --check /tmp/add-wifi-injection-4.14.patch; then
+            git apply /tmp/add-wifi-injection-4.14.patch
+            echo "Applied add-wifi-injection-4.14.patch cleanly."
+          else
+            echo "git apply --check reported offsets; trying patch --forward..."
+            patch -p1 --forward --batch < /tmp/add-wifi-injection-4.14.patch || echo "::warning::Injection patch partially skipped or already applied."
+          fi
+
+      - name: Build Kernel Image (Image.gz-dtb)
+        run: |
+          bash "${{ github.workspace }}/scripts/build_kernel.sh" \
+            "${{ github.workspace }}" \
+            "${{ github.workspace }}/kernel_src" \
+            "${{ github.workspace }}/out"
+
+      - name: Build RTL8812AU (88XXau.ko) and RTL88x2BU (88x2bu.ko) Modules
+        run: |
+          bash "${{ github.workspace }}/scripts/build_rtl_modules.sh" \
+            "${{ github.workspace }}" \
+            "${{ github.workspace }}/kernel_src" \
+            "${{ github.workspace }}/out" \
+            "${{ github.workspace }}/dist/modules"
+
+      - name: Package AnyKernel3 Flashable Zip
+        run: |
+          bash "${{ github.workspace }}/scripts/package_anykernel.sh" \
+            "${{ github.workspace }}" \
+            "${{ github.workspace }}/out" \
+            "${{ github.workspace }}/dist/modules" \
+            "${{ github.workspace }}/dist"
+
+      - name: Package Magisk Systemless RTL Module Zip
+        run: |
+          bash "${{ github.workspace }}/scripts/make_magisk_module.sh" \
+            "${{ github.workspace }}" \
+            "${{ github.workspace }}/dist/modules" \
+            "${{ github.workspace }}/dist"
+
+      - name: Collect Raw Artifacts
+        run: |
+          mkdir -p "${{ github.workspace }}/dist/raw"
+          cp "${{ github.workspace }}/out/.config" "${{ github.workspace }}/dist/raw/final.config"
+          if [ -f "${{ github.workspace }}/out/arch/arm64/boot/Image.gz-dtb" ]; then
+            cp "${{ github.workspace }}/out/arch/arm64/boot/Image.gz-dtb" "${{ github.workspace }}/dist/raw/"
+          elif [ -f "${{ github.workspace }}/out/arch/arm64/boot/Image.gz" ]; then
+            cp "${{ github.workspace }}/out/arch/arm64/boot/Image.gz" "${{ github.workspace }}/dist/raw/"
+          fi
+          ls -lh "${{ github.workspace }}/dist/" "${{ github.workspace }}/dist/modules/"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetHunter-evergo-RTL-AU-BU-${{ github.run_number }}
+          path: |
+            dist/*.zip
+            dist/modules/*.ko
+            dist/raw/*
+          retention-days: 30
