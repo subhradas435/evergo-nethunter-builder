@@ -1,0 +1,6 @@
+id=evergo_nethunter_rtl
+name=Evergo NetHunter RTL8812AU + RTL88x2BU Drivers
+version=v1.0
+versionCode=100
+author=evergo-nethunter-builder
+description=Prebuilt 88XXau.ko and 88x2bu.ko kernel modules for Redmi Note 11T 5G (evergo, 4.14.186 NetHunter kernel).
