@@ -15,7 +15,8 @@ echo "[*] Building RTL modules against kernel release: ${KVER}"
 echo "[*] Kernel build directory (KSRC): ${OUT_DIR}"
 
 COMMON_KCFLAGS="-DCONFIG_LITTLE_ENDIAN -DCONFIG_IOCTL_CFG80211 -DRTW_USE_CFG80211_STA_EVENT"
-COMMON_KCFLAGS="${COMMON_KCFLAGS} -Wno-error -Wno-sometimes-uninitialized -Wno-parentheses-equality"
+COMMON_KCFLAGS="${COMMON_KCFLAGS} -Wno-error -Wno-error=unknown-warning-option -Wno-unknown-warning-option"
+COMMON_KCFLAGS="${COMMON_KCFLAGS} -Wno-sometimes-uninitialized -Wno-parentheses-equality"
 COMMON_KCFLAGS="${COMMON_KCFLAGS} -Wno-constant-conversion -Wno-tautological-compare -Wno-misleading-indentation"
 COMMON_KCFLAGS="${COMMON_KCFLAGS} -Wno-address-of-packed-member -Wno-implicit-fallthrough -Wno-enum-conversion"
 COMMON_KCFLAGS="${COMMON_KCFLAGS} -Wno-incompatible-pointer-types-discards-qualifiers -Wno-unused-variable -Wno-unused-function"
@@ -32,6 +33,10 @@ patch_realtek_makefile() {
   fi
   # Ensure warnings don't become hard errors in Makefile
   sed -i 's/-Werror//g' "${mf}"
+  # Strip unsupported GCC warning flags for AOSP Clang 11.0.1
+  sed -i 's/-Wno-cast-function-type//g; s/-Wno-stringop-overread//g' "${mf}"
+  # Prevent Clang 11.0.1 from aborting on GCC-only warning options
+  printf '\nEXTRA_CFLAGS += -Wno-error=unknown-warning-option -Wno-unknown-warning-option\n' >> "${mf}"
 }
 
 build_one_driver() {
